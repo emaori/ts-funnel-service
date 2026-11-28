@@ -105,7 +105,7 @@ func (e *Engine) SetIdentity(id Identity) error {
 	if id.NodeID == "" {
 		return errors.New("cannot persist an empty production identity")
 	}
-	if old := e.Snapshot().State.Identity; old.NodeID != "" && old != id {
+	if old := e.Snapshot().State.Identity; old.NodeID != "" && old.NodeID != id.NodeID {
 		return errors.New("production identity changed")
 	}
 	return e.edit(func(s *State) { s.Identity = id; s.EnrollmentAllowed = false })
@@ -149,9 +149,13 @@ func (e *Engine) RecoverBeforeStart() error {
 	var a Attempt
 	err := ReadJSON(e.store.Path("transaction-record"), &a)
 	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+		s := e.Snapshot().State
+		if s.LastAttempt != nil && s.LastAttempt.Result == "rollback_failed" && s.LastAttempt.StateMayHaveChanged {
+			a = *s.LastAttempt
+		} else {
+			return nil
+		}
+	} else if err != nil {
 		return err
 	}
 	if err := a.Validate(); err != nil {
@@ -159,6 +163,12 @@ func (e *Engine) RecoverBeforeStart() error {
 	}
 	s := e.Snapshot().State
 	if s.LastAttempt != nil && s.LastAttempt.ID == a.ID && s.LastAttempt.Result != "" {
+		if s.LastAttempt.Result == "rollback_failed" && s.LastAttempt.StateMayHaveChanged {
+			e.recovery = s.LastAttempt
+			e.phase = "recovering"
+			e.busy = true
+			return nil
+		}
 		if err := e.store.Archive(*s.LastAttempt); err != nil {
 			return err
 		}
@@ -172,6 +182,34 @@ func (e *Engine) RecoverBeforeStart() error {
 	e.busy = true
 	e.log.Printf("update=%s component=tailscale phase=recovering committed_slot=%s version=%s", a.ID, s.Active.ID, s.Active.Version)
 	return e.edit(func(s *State) { s.LastAttempt = &a })
+}
+
+// RestoreBeforeStart runs after independent Caddy/metrics startup, so a storage
+// fault during recovery can retain diagnostics without starting a partial state.
+func (e *Engine) RestoreBeforeStart() error {
+	a := e.recovery
+	if a == nil {
+		return nil
+	}
+	if a.StateMayHaveChanged {
+		if err := e.store.RestoreState(a.From); err != nil {
+			return fmt.Errorf("restore interrupted state: %w", err)
+		}
+	}
+	if a.Result != "" {
+		if err := e.edit(func(s *State) { s.LastAttempt.StateMayHaveChanged = false }); err != nil {
+			return err
+		}
+		if err := e.store.ClearAttempt(); err != nil {
+			return err
+		}
+		e.recovery = nil
+		e.mu.Lock()
+		e.busy = false
+		e.phase = "idle"
+		e.mu.Unlock()
+	}
+	return nil
 }
 
 // FailRecovery retains telemetry when the committed daemon cannot be restored.
@@ -191,7 +229,7 @@ func (e *Engine) CompleteRecovery(ctx context.Context) error {
 		return nil
 	}
 	base, err := e.driver.Baseline(ctx)
-	if err == nil && e.Snapshot().State.Identity.NodeID != "" && base.Identity != e.Snapshot().State.Identity {
+	if err == nil && e.Snapshot().State.Identity.NodeID != "" && base.Identity.NodeID != e.Snapshot().State.Identity.NodeID {
 		err = errors.New("recovered daemon identity differs from committed identity")
 	}
 	if err != nil {
@@ -250,8 +288,10 @@ func (e *Engine) finish(result string, interruption *float64, halt bool) error {
 			e.log.Printf("WARNING component=supervisor code=persistence archive: %v", err)
 		}
 	}
-	if err := e.store.ClearAttempt(); err != nil {
-		return err
+	if result != "rollback_failed" || s.LastAttempt == nil || !s.LastAttempt.StateMayHaveChanged {
+		if err := e.store.ClearAttempt(); err != nil {
+			return err
+		}
 	}
 	e.mu.Lock()
 	e.busy = false
@@ -424,14 +464,19 @@ func (e *Engine) install(ctx context.Context, release Release) error {
 	if err != nil {
 		return fail("preflighting", "public_probe", err)
 	}
-	if s.Identity.NodeID != "" && base.Identity != s.Identity {
+	if s.Identity.NodeID != "" && base.Identity.NodeID != s.Identity.NodeID {
 		return fail("preflighting", "identity_mismatch", errors.New("production identity changed"))
 	}
-	size, err := TreeSize(s.Active.StateDir(e.store.Root))
+	if base.Identity != s.Identity {
+		if err := e.SetIdentity(base.Identity); err != nil {
+			return err
+		}
+	}
+	size, err := TreeSize(e.store.Root)
 	if err != nil {
 		return fail("preflighting", "state_copy", err)
 	}
-	if err := HasSpace(e.store.Root, size+(768<<20)); err != nil {
+	if err := HasSpace(e.store.Root, size*2+(768<<20)); err != nil {
 		return fail("preflighting", "extraction", err)
 	}
 	if err := os.MkdirAll(e.store.Path("staging"), 0700); err != nil {
@@ -494,6 +539,9 @@ func (e *Engine) install(ctx context.Context, release Release) error {
 			return fail("verifying", "extraction", err)
 		}
 	}
+	if err := e.store.SyncSlot(to); err != nil {
+		return fail("verifying", "persistence", err)
+	}
 	if err := e.setPhase("switching"); err != nil {
 		return err
 	}
@@ -526,6 +574,12 @@ func (e *Engine) install(ctx context.Context, release Release) error {
 			e.Error("rolling_back", "rollback", stopErr)
 			return e.finish("rollback_failed", nil, true)
 		}
+		if a.StateMayHaveChanged {
+			if err := e.store.RestoreState(a.From); err != nil {
+				e.Error("rolling_back", "state_copy", err)
+				return e.finish("rollback_failed", nil, true)
+			}
+		}
 		if err := e.driver.Start(recoveryCtx, a.From); err != nil {
 			e.Error("rolling_back", "rollback", err)
 			return e.finish("rollback_failed", nil, true)
@@ -544,12 +598,22 @@ func (e *Engine) install(ctx context.Context, release Release) error {
 		}
 		return e.finish(result, &n, false)
 	}
-	if err := e.store.CopyState(a.From, to); err != nil {
+	if err := e.store.SnapshotState(a.From); err != nil {
 		return restore(&CodedError{Code: "state_copy", Err: err})
 	}
 	if ctx.Err() != nil {
 		return restore(ctx.Err())
 	}
+	// The complete outgoing snapshot is durable. From this journal boundary,
+	// startup recovery must restore it before running the committed binary.
+	a = *e.Snapshot().State.LastAttempt
+	a.StateMayHaveChanged = true
+	if err := e.store.SaveAttempt(a); err != nil {
+		return restore(&CodedError{Code: "persistence", Err: err})
+	}
+	e.mu.Lock()
+	e.state.LastAttempt = &a
+	e.mu.Unlock()
 	startCtx, startCancel := context.WithTimeout(ctx, 30*time.Second)
 	err = e.driver.Start(startCtx, to)
 	startCancel()

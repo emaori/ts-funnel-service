@@ -29,13 +29,17 @@ func LoadEnv(lookup func(string) (string, bool)) (Config, error) {
 		InitialDelay: 2 * time.Minute, StopTimeout: 10 * time.Second, StartTimeout: 30 * time.Second,
 	}
 	get := func(k, def string) string {
-		if v, ok := lookup(k); ok {
+		if v, ok := lookup(k); ok && v != "" {
 			return v
 		}
 		return def
 	}
 	boolean := func(k string, def bool) (bool, error) {
 		v := get(k, strconv.FormatBool(def))
+		// Preserve the released entrypoint semantics for existing boolean flags.
+		if k == "USE_CUSTOM_CADDYFILE" || k == "ALLOW_ALL_ORIGIN" {
+			return v == "true", nil
+		}
 		if v != "true" && v != "false" {
 			return false, fmt.Errorf("%s must be true or false", k)
 		}

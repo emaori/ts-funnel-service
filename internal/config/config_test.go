@@ -24,7 +24,7 @@ func TestDefaultsAndOptOut(t *testing.T) {
 }
 func TestInvalidSettings(t *testing.T) {
 	for k, values := range map[string][]string{
-		"TAILSCALE_AUTO_UPDATE_ENABLED":           {"", "FALSE", "yes"},
+		"TAILSCALE_AUTO_UPDATE_ENABLED":           {"FALSE", "yes"},
 		"TAILSCALE_UPDATE_CHECK_INTERVAL_SECONDS": {"0", "-1", "9223372036854775807", "abc"},
 		"METRICS_LISTEN_ADDRESS":                  {":abc", ":0", ":65536"},
 		"TAILSCALE_UPDATE_PROBE_DNS_ADDRESS":      {":53", "1.1.1.1:foo"},
@@ -44,5 +44,22 @@ func TestInvalidSettings(t *testing.T) {
 func TestCustomCaddyDoesNotNeedTarget(t *testing.T) {
 	if _, e := LoadEnv(env(map[string]string{"USE_CUSTOM_CADDYFILE": "true", "SERVICE_NAME": "", "SERVICE_PORT": ""})); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestLegacyEmptyAndBooleanSettings(t *testing.T) {
+	c, e := LoadEnv(env(map[string]string{
+		"TAILSCALE_AUTO_UPDATE_ENABLED": "", "METRICS_ENABLED": "", "WATCHDOG_INTERVAL_SECONDS": "",
+		"STATUS_CHECK_INTERVAL_SECONDS": "", "USE_CUSTOM_CADDYFILE": "", "ALLOW_ALL_ORIGIN": "1",
+		"UPDATE_LOG_DIR": "", "UPDATE_LOG_MAX_FILES": "", "TAILSCALE_UPDATE_CHECK_INTERVAL_SECONDS": "",
+	}))
+	if e != nil || !c.AutoUpdate || !c.Metrics || c.WatchdogInterval.Seconds() != 30 || c.StatusInterval.Seconds() != 300 || c.CustomCaddy || c.AllowOrigin {
+		t.Fatal("legacy optional settings broke", c, e)
+	}
+	for _, v := range []string{"FALSE", "no", "1"} {
+		c, e := LoadEnv(env(map[string]string{"USE_CUSTOM_CADDYFILE": v, "ALLOW_ALL_ORIGIN": v}))
+		if e != nil || c.CustomCaddy || c.AllowOrigin {
+			t.Fatal("legacy boolean changed meaning", v, e)
+		}
 	}
 }

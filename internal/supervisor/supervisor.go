@@ -28,6 +28,7 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 		return err
 	}
 	defer store.Close()
+	store.ConfigureLogDir(c.LogDir)
 	log := observability.NewLogger(c.LogDir, c.LogMaxBytes, c.LogMaxFiles, os.Stdout, c.AuthKey)
 	defer func() {
 		if runErr != nil {
@@ -58,6 +59,10 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 	if err != nil {
 		return fmt.Errorf("load/seed persisted runtime: %w", err)
 	}
+	state, err = store.EnsureRootLayout(state)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(c.CaddyConfig), 0700); err != nil {
 		return err
 	}
@@ -79,26 +84,6 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 	// Only uncommitted download scratch is discarded, under the volume lock.
 	if err := os.RemoveAll(store.Path("staging")); err != nil {
 		return err
-	}
-	var server *http.Server
-	if c.Metrics {
-		listener, err := net.Listen("tcp", c.MetricsAddress)
-		if err != nil {
-			log.Printf("ERROR component=metrics listener unavailable: %v", err)
-		} else {
-			server = &http.Server{Handler: observability.Handler(observability.NewCollector(engine.Snapshot, build)), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 65536}
-			go func() {
-				if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					log.Printf("ERROR component=metrics %v", err)
-				}
-			}()
-			log.Printf("component=metrics listening=%s path=/metrics", listener.Addr())
-			defer func() {
-				shutdown, done := context.WithTimeout(context.Background(), 3*time.Second)
-				defer done()
-				_ = server.Shutdown(shutdown)
-			}()
-		}
 	}
 	setupCtx, setupCancel := context.WithTimeout(ctx, 30*time.Second)
 	err = PrepareCaddy(setupCtx, c)
@@ -131,10 +116,37 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	// Application listeners take priority over optional telemetry when an
+	// existing custom Caddyfile already uses the configured metrics port.
+	var server *http.Server
+	if c.Metrics {
+		listener, err := net.Listen("tcp", c.MetricsAddress)
+		if err != nil {
+			log.Printf("ERROR component=metrics listener unavailable: %v", err)
+		} else {
+			server = &http.Server{Handler: observability.Handler(observability.NewCollector(engine.Snapshot, build)), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 65536}
+			go func() {
+				if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("ERROR component=metrics %v", err)
+				}
+			}()
+			log.Printf("component=metrics listening=%s path=/metrics", listener.Addr())
+			defer func() {
+				shutdown, done := context.WithTimeout(context.Background(), 3*time.Second)
+				defer done()
+				_ = server.Shutdown(shutdown)
+			}()
+		}
+	}
 	defer driver.Shutdown()
 	active := engine.Snapshot().State.Active
-	allowEnrollment := engine.Snapshot().State.EnrollmentAllowed && engine.Snapshot().State.Identity.NodeID == ""
+	startupState := engine.Snapshot().State
+	allowEnrollment := startupState.Identity.NodeID == ""
+	driver.ExpectedNodeID = startupState.Identity.NodeID
 	startupErr := func() error {
+		if err := engine.RestoreBeforeStart(); err != nil {
+			return err
+		}
 		startCtx, startCancel := context.WithTimeout(ctx, c.StartTimeout)
 		err = driver.Start(startCtx, active)
 		startCancel()
@@ -152,7 +164,7 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 		done()
 		engine.SetObservation(observation)
 		expected := engine.Snapshot().State.Identity
-		if expected.NodeID != "" && observation.Identity != expected {
+		if expected.NodeID != "" && observation.Identity.NodeID != expected.NodeID {
 			return errors.New("startup identity differs from committed node; refusing to accept it")
 		}
 		if observation.Identity.NodeID == "" {
@@ -167,12 +179,18 @@ func Run(ctx context.Context, c config.Config, build observability.Build) (runEr
 		return nil
 	}()
 	if startupErr != nil {
-		if !engine.Snapshot().Busy {
+		snapshot := engine.Snapshot()
+		if snapshot.Busy {
+			if err := engine.FailRecovery(startupErr); err != nil {
+				return err
+			}
+		} else if snapshot.State.Halted {
+			engine.Error("recovering", "startup", startupErr)
+		} else {
 			return startupErr
 		}
-		if err := engine.FailRecovery(startupErr); err != nil {
-			return err
-		}
+		driver.Shutdown()
+		engine.SetObservation(updater.Observation{})
 	}
 	recoveryCtx, recoveryCancel := context.WithTimeout(ctx, c.ValidationTimeout)
 	err = engine.CompleteRecovery(recoveryCtx)

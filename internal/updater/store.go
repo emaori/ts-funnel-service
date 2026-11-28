@@ -14,8 +14,9 @@ import (
 )
 
 type Store struct {
-	Root string
-	lock *os.File
+	Root          string
+	lock          *os.File
+	stateExcludes map[string]bool
 }
 
 func OpenStore(root string) (*Store, error) {
@@ -31,7 +32,12 @@ func OpenStore(root string) (*Store, error) {
 		f.Close()
 		return nil, fmt.Errorf("state volume is already in use: %w", err)
 	}
-	return &Store{Root: root, lock: f}, nil
+	store := &Store{Root: root, lock: f}
+	if err := os.RemoveAll(store.Path("scratch")); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return store, nil
 }
 func (s *Store) Close() error            { return s.lock.Close() }
 func (s *Store) Path(name string) string { return filepath.Join(s.Root, "updater", name) }
@@ -150,8 +156,8 @@ func (s *Store) Archive(a Attempt) error {
 	return nil
 }
 
-// Seed never discards a committed slot. The original flat state remains intact
-// until the atomic active record exists, making first-start migration restartable.
+// Seed adds runtime binaries and recovery metadata without moving live state.
+// The original released state path remains authoritative.
 func (s *Store) Seed(seedDir, version string) (State, error) {
 	if v, err := s.Load(); err == nil {
 		if err := AtomicFile(s.Path("bootstrap-complete"), []byte("1\n"), 0600); err != nil {
@@ -184,7 +190,7 @@ func (s *Store) Seed(seedDir, version string) (State, error) {
 			return State{}, err
 		}
 	}
-	if err := CopyTree(s.Root, slot.StateDir(s.Root), map[string]bool{"updater": true}); err != nil {
+	if err := s.SnapshotState(slot); err != nil {
 		return State{}, fmt.Errorf("migrate legacy state: %w", err)
 	}
 	if err := RecordArtifact(filepath.Dir(slot.Bin(s.Root, "tailscale")), version, runtime.GOARCH, "image", ""); err != nil {
@@ -253,7 +259,7 @@ func CopyTree(src, dst string, skip map[string]bool) error {
 			return nil
 		}
 		top := strings.Split(rel, string(filepath.Separator))[0]
-		if skip[top] {
+		if skip[top] || skip[rel] {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -282,16 +288,6 @@ func CopyTree(src, dst string, skip map[string]bool) error {
 	}
 	return SyncDir(dst)
 }
-func (s *Store) CopyState(from, to Slot) error {
-	dst := to.StateDir(s.Root)
-	if err := os.RemoveAll(dst); err != nil {
-		return err
-	}
-	if err := CopyTree(from.StateDir(s.Root), dst, nil); err != nil {
-		return err
-	}
-	return s.SyncSlot(to)
-}
 func HasSpace(root string, bytes uint64) error {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(root, &stat); err != nil {
@@ -308,6 +304,9 @@ func TreeSize(root string) (uint64, error) {
 		if err != nil {
 			return err
 		}
+		if p != root && d.IsDir() && p == filepath.Join(root, "updater") {
+			return filepath.SkipDir
+		}
 		if d.Type().IsRegular() {
 			i, e := d.Info()
 			if e != nil {
@@ -322,6 +321,9 @@ func TreeSize(root string) (uint64, error) {
 
 func (s *Store) SyncSlot(slot Slot) error {
 	for _, dir := range []string{slot.StateDir(s.Root), filepath.Dir(slot.Bin(s.Root, "tailscale")), filepath.Dir(slot.StateDir(s.Root)), s.Path("slots"), s.Path(""), s.Root} {
+		if _, err := os.Stat(dir); os.IsNotExist(err) && dir == slot.StateDir(s.Root) {
+			continue
+		}
 		if err := SyncDir(dir); err != nil {
 			return err
 		}

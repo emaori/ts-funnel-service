@@ -22,16 +22,17 @@ type Prober interface {
 	Check(context.Context, string) (int, error)
 }
 type Runtime struct {
-	Config       config.Config
-	Distribution *Distribution
-	Log          *observability.Logger
-	Probe        Prober
-	CaddyAlive   func() bool
-	Report       func(string, string, error)
-	mu           sync.Mutex
-	child        *process.Child
-	slot         updater.Slot
-	api          *API
+	Config         config.Config
+	Distribution   *Distribution
+	Log            *observability.Logger
+	Probe          Prober
+	ExpectedNodeID string
+	CaddyAlive     func() bool
+	Report         func(string, string, error)
+	mu             sync.Mutex
+	child          *process.Child
+	slot           updater.Slot
+	api            *API
 }
 
 var shortVersion = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:[-\s]|$)`)
@@ -148,7 +149,7 @@ func (r *Runtime) Start(ctx context.Context, slot updater.Slot) error {
 		r.mu.Unlock()
 		return err
 	}
-	child, err := process.Start(slot.Bin(r.Config.StateRoot, "tailscaled"), daemonArgs(slot.StateDir(r.Config.StateRoot), r.Config.Socket), &observability.ChildWriter{Logger: r.Log, Source: "tailscaled"})
+	child, err := process.Start(slot.Bin(r.Config.StateRoot, "tailscaled"), daemonArgs(r.Config.StateRoot, r.Config.Socket), &observability.ChildWriter{Logger: r.Log, Source: "tailscaled"})
 	if err != nil {
 		r.mu.Unlock()
 		return err
@@ -199,11 +200,28 @@ func (r *Runtime) Bootstrap(ctx context.Context, allowEnrollment bool) error {
 	if err != nil {
 		return err
 	}
+	expectedID := r.ExpectedNodeID
+	if expectedID != "" && st.Self != nil && st.Self.ID != "" && st.Self.ID != expectedID {
+		return errors.New("persisted node identity changed")
+	}
 	if st.BackendState == "NeedsLogin" || st.BackendState == "NoState" {
-		if !allowEnrollment {
-			return errors.New("persisted identity requires reauthentication; refusing automatic new-node enrollment")
+		retainedID, err := api.PersistedNodeID(ctx)
+		if err != nil {
+			return err
+		}
+		if expectedID != "" && retainedID != expectedID {
+			return errors.New("persisted node profile is missing or changed; refusing automatic new-node enrollment")
+		}
+		if retainedID != "" {
+			expectedID = retainedID
+		}
+		if !allowEnrollment && expectedID == "" {
+			return errors.New("refusing automatic new-node enrollment without a retained profile")
 		}
 		if r.Config.AuthKey == "" {
+			if expectedID != "" {
+				return errors.New("TAILSCALE_AUTHKEY is required to reauthenticate the existing node")
+			}
 			return errors.New("TAILSCALE_AUTHKEY is required to enroll a new node")
 		}
 		if _, err := r.cli(ctx, "up", "--authkey="+r.Config.AuthKey, "--hostname="+r.Config.Hostname, "--accept-dns=false"); err != nil {
@@ -230,6 +248,15 @@ func (r *Runtime) Bootstrap(ctx context.Context, allowEnrollment bool) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if expectedID != "" {
+		observed, err := api.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if observed.Self == nil || observed.Self.ID != expectedID {
+			return errors.New("reauthentication changed the production node identity")
+		}
 	}
 	_, err = r.cli(ctx, "funnel", "--bg", "--https=443", "--set-path=/", "http://127.0.0.1:8080")
 	return err

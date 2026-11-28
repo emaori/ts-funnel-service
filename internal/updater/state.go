@@ -31,19 +31,21 @@ type ErrorRecord struct {
 	Message string    `json:"message"`
 }
 type Attempt struct {
-	ID                string    `json:"id"`
-	From              Slot      `json:"from"`
-	To                Slot      `json:"to"`
-	Started           time.Time `json:"started"`
-	Finished          time.Time `json:"finished,omitempty"`
-	Phase             string    `json:"phase"`
-	Result            string    `json:"result,omitempty"`
-	HadErrors         bool      `json:"had_errors"`
-	Duration          float64   `json:"duration_seconds"`
-	Interruption      *float64  `json:"interruption_seconds,omitempty"`
-	DisruptionStarted time.Time `json:"disruption_started,omitempty"`
+	StateMayHaveChanged bool      `json:"state_may_have_changed,omitempty"`
+	ID                  string    `json:"id"`
+	From                Slot      `json:"from"`
+	To                  Slot      `json:"to"`
+	Started             time.Time `json:"started"`
+	Finished            time.Time `json:"finished,omitempty"`
+	Phase               string    `json:"phase"`
+	Result              string    `json:"result,omitempty"`
+	HadErrors           bool      `json:"had_errors"`
+	Duration            float64   `json:"duration_seconds"`
+	Interruption        *float64  `json:"interruption_seconds,omitempty"`
+	DisruptionStarted   time.Time `json:"disruption_started,omitempty"`
 }
 type State struct {
+	StateLayout         string            `json:"state_layout,omitempty"`
 	EnrollmentAllowed   bool              `json:"enrollment_allowed"`
 	LastResult          string            `json:"last_result"`
 	Schema              int               `json:"schema"`
@@ -68,7 +70,7 @@ type State struct {
 }
 
 func NewState(active Slot) State {
-	return State{Schema: 1, Active: active, LastResult: "never", Checks: map[string]uint64{}, Attempts: map[string]uint64{}, Errors: map[string]uint64{}}
+	return State{StateLayout: rootLayout, Schema: 1, Active: active, LastResult: "never", Checks: map[string]uint64{}, Attempts: map[string]uint64{}, Errors: map[string]uint64{}}
 }
 func (s State) Clone() State {
 	data, _ := json.Marshal(s)
@@ -77,6 +79,9 @@ func (s State) Clone() State {
 	return out
 }
 func (s State) Validate() error {
+	if s.StateLayout != "" && s.StateLayout != rootLayout {
+		return errors.New("unsupported live state layout")
+	}
 	if s.Schema != 1 {
 		return fmt.Errorf("unsupported recovery schema %d", s.Schema)
 	}
@@ -162,13 +167,6 @@ func (s Slot) Verify(root string) error {
 		if !f.Mode().IsRegular() || f.Mode().Perm()&0111 == 0 {
 			return fmt.Errorf("invalid executable in slot %s: %s", s.ID, name)
 		}
-	}
-	f, err := os.Lstat(s.StateDir(root))
-	if err != nil {
-		return err
-	}
-	if !f.IsDir() || f.Mode()&os.ModeSymlink != 0 {
-		return errors.New("invalid slot state directory")
 	}
 	return verifyArtifact(filepath.Dir(s.Bin(root, "tailscale")), s.Version)
 }

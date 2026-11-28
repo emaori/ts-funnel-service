@@ -74,7 +74,7 @@ func (f *fakeDriver) Stop(context.Context) error {
 }
 func (f *fakeDriver) Validate(_ context.Context, s Slot, _ Baseline) error {
 	if f.failAll || s.Version == f.failVersion {
-		_ = os.WriteFile(filepath.Join(s.StateDir(f.root), "candidate-migration"), []byte("new format"), 0600)
+		_ = os.WriteFile(filepath.Join(f.root, "candidate-migration"), []byte("new format"), 0600)
 		return &CodedError{Code: "public_probe", Err: errors.New("candidate unreachable")}
 	}
 	return nil
@@ -99,15 +99,15 @@ func fixture(t *testing.T) (*Store, *Engine, *fakeDriver) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { store.Close() })
+	if e := os.WriteFile(filepath.Join(root, "tailscaled.state"), []byte("original identity"), 0600); e != nil {
+		t.Fatal(e)
+	}
 	s, e := store.Seed(seed, "v1.100.0")
 	if e != nil {
 		t.Fatal(e)
 	}
 	id := Identity{NodeID: "node-1", DNSName: "test.example.ts.net"}
 	s.Identity = id
-	if e := os.WriteFile(filepath.Join(s.Active.StateDir(root), "tailscaled.state"), []byte("original identity"), 0600); e != nil {
-		t.Fatal(e)
-	}
 	if e := store.Save(s); e != nil {
 		t.Fatal(e)
 	}
@@ -136,7 +136,7 @@ func TestConsecutiveUpdatesReuseInactiveSlot(t *testing.T) {
 		if state.Identity != d.identity {
 			t.Fatal("identity changed")
 		}
-		if b, err := os.ReadFile(filepath.Join(state.Active.StateDir(store.Root), "tailscaled.state")); err != nil || string(b) != "original identity" {
+		if b, err := os.ReadFile(filepath.Join(store.Root, "tailscaled.state")); err != nil || string(b) != "original identity" {
 			t.Fatal("identity not copied", err)
 		}
 		if state.LastAttempt.Result != "success" || state.LastAttempt.Interruption == nil {
@@ -167,7 +167,7 @@ func TestFailedCandidateRestoresUntouchedStateAndQuarantines(t *testing.T) {
 	if !state.LastSuccess.IsZero() || state.PreviousVersion != "" {
 		t.Fatal("rollback reported as successful update")
 	}
-	if _, err := os.Stat(filepath.Join(state.Active.StateDir(store.Root), "candidate-migration")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(store.Root, "candidate-migration")); !os.IsNotExist(err) {
 		t.Fatal("candidate modified old state")
 	}
 	starts := len(d.starts)

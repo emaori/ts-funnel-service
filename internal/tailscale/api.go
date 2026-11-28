@@ -61,3 +61,18 @@ func (a *API) Serve(ctx context.Context) (ServeConfig, error) {
 	return s, err
 }
 func (a *API) Close() { a.client.CloseIdleConnections() }
+
+// PersistedNodeID reads only the public identifier retained in the current
+// profile; it never exposes private key material to callers or logs.
+func (a *API) PersistedNodeID(ctx context.Context) (string, error) {
+	var prefs struct {
+		Persist *struct{ NodeID string } `json:"Config"`
+	}
+	if err := a.get(ctx, "prefs", &prefs); err != nil {
+		return "", err
+	}
+	if prefs.Persist == nil {
+		return "", nil
+	}
+	return prefs.Persist.NodeID, nil
+}

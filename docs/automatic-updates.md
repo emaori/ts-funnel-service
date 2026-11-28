@@ -6,7 +6,7 @@ This updates Tailscale inside the existing unprivileged container. Caddy, Alpine
 
 ## Switch and rollback
 
-A and B are reusable slots in the persistent `/var/lib/tailscale` volume:
+A and B are reusable binary slots with outgoing state snapshots in the persistent `/var/lib/tailscale` volume. Live state stays at the original paths for compatibility with previous images:
 
 | Point | A | B |
 | --- | --- | --- |
@@ -22,13 +22,13 @@ The Go supervisor owns process lifecycle and serializes updates under a lifetime
 4. Start an isolated userspace preflight daemon with empty temporary state and a separate socket. Check its LocalAPI version and unauthenticated state, then confirm it exited. Preflight receives neither the production auth key nor its state.
 5. Recheck the outgoing baseline. Only then replace the inactive slot's binaries. Its older rollback copy is no longer available once this slot is reused.
 6. Journal the disruptive boundary, send SIGTERM to the outgoing daemon, and confirm exit within 10 seconds. Stop timeout prevents starting the candidate.
-7. Copy the quiescent daemon-managed state into the candidate: identity, preferences, Serve/Funnel settings, certificates, Tailnet Lock material and other regular state files. Omit transient sockets and reject symlinks/special files. Leave the outgoing directory untouched.
-8. Start the candidate with the copied state. Check its observed version, original node ID/DNS name, expected background Funnel forwarding and three consecutive matching public HTTPS responses.
-9. Atomically commit the binary/state pair, result, timestamps and counters together, using file/directory syncing. Retain the outgoing pair until the next update reuses its slot.
+7. Snapshot the quiescent live state into the outgoing slot: identity, preferences, Serve/Funnel settings, certificates, Tailnet Lock material and other regular state files. Omit transient sockets and exclude updater/log directories. Sync the completed snapshot and journal before the candidate may modify live state.
+8. Start the candidate against the same live state paths. Check its observed version, original node ID/DNS name, expected background Funnel forwarding and three consecutive matching public HTTPS responses.
+9. Atomically commit the accepted binary slot, result, timestamps and counters, using file/directory syncing. Retain the outgoing binary and pre-update snapshot until the next update reuses that slot.
 
 Public access is interrupted during steps 6–8 because Funnel terminates in `tailscaled`. Caddy and the independent metrics server stay running. Existing TCP/WebSocket sessions may be lost. Configure a stop grace period of about two minutes (Compose `stop_grace_period: 2m`) to allow bounded shutdown/rollback; a forced kill is recovered from the journal on restart. The interruption metric estimates the stop-boundary-to-validation period, including probe time; it is not a measured client-outage guarantee.
 
-If copying, startup or validation fails, confirm the candidate stopped, restart the outgoing executable with its original state, and validate recovery. Record `rolled_back`, never success. Quarantine the failed release to prevent repeated outages; a newer candidate can be considered later.
+If copying, startup or validation fails, confirm the candidate stopped, restore live state from the outgoing snapshot using atomic file replacements, restart the outgoing executable, and validate recovery. Record `rolled_back`, never success. Quarantine the failed release to prevent repeated outages; a newer candidate can be considered later.
 
 If restoration fails, record `rollback_failed` and halt further updates. Caddy, metrics and logs stay available and Docker health becomes unhealthy. Docker does not restart a merely unhealthy container automatically. Correct connectivity/credentials/storage and restart the container to recover the committed slot. Do not delete identity state to solve transient failures.
 
@@ -46,7 +46,8 @@ Keep a distinct named state volume per service. Simultaneous supervisor use of a
 
 ```text
 /var/lib/tailscale/
-  tailscaled.state              # Original legacy state retained on migration
+  tailscaled.state              # Live state, same path as previous images
+  certs/                        # Other live daemon-managed files
   updater/
     active-record              # Committed slot and summaries
     transaction-record         # Present during a transaction
@@ -55,19 +56,25 @@ Keep a distinct named state volume per service. Simultaneous supervisor use of a
     update.lock
     history/                   # Last 100 private attempt records
     logs/updates.log
-    staging/                   # Uncommitted scratch, cleaned on startup
+    staging/                   # Uncommitted downloads
+    scratch/                   # Temporary snapshots/restores; cleaned on startup
     slots/{a,b}/
       bin/{tailscale,tailscaled,artifact-record}
-      state/
+      state/                   # Outgoing rollback snapshot
+      state-record             # Completed snapshot marker
 ```
 
-On first start, copy flat legacy state to A before starting a production daemon. Original flat files remain intact. Later starts use the committed slot, including after image replacement or opting out of updates. A persisted slot takes precedence over the baked-in seed.
+Existing deployments keep the same state volume and configuration. Live files remain at `/var/lib/tailscale/tailscaled.state` and their existing auxiliary paths; the supervisor adds its private `updater` directory without relocating the identity. Automatic updates remain enabled immediately after normal startup.
 
-Back up the full volume before migration. Older entrypoints read the now-stale flat files: restore a matching full backup when reverting to an older image. Do not mix entrypoints/layouts.
+Returning to a previous released image uses the current live state at those same paths. Returning to this supervisor preserves changes made by that image. No layout conversion or restoration of stale flat files is needed. Upstream compatibility when downgrading Tailscale itself still depends on the versions involved.
 
-A fresh node needs `TAILSCALE_AUTHKEY`. After identity is established, restarts and handovers do not reuse it. An expired persisted identity is not silently replaced with a new enrollment. Mounts must be writable by the configured UID/GID, normally 1000.
+If an earlier development build of this PR used live state inside a slot, startup automatically restores that accepted slot to the original paths once. A persisted layout marker makes this restartable and prevents later starts from overwriting newer live state.
 
-After interruption, recover the committed pair rather than an uncommitted candidate. A durably accepted candidate wins if only cleanup was interrupted. Outcomes count once. Corrupt/missing initialized metadata, changed binaries and identity mismatches fail closed instead of reseeding.
+A fresh node needs `TAILSCALE_AUTHKEY`. Connected nodes do not reuse it. If a retained profile needs reauthentication, the supplied key is used and the stable node ID is checked. Missing/changed known profiles are rejected instead of silently replacing a node. Changing `TAILSCALE_HOSTNAME` is supported: the node ID stays fixed while the observed DNS name can change.
+
+Mounts retain the existing writable UID/GID requirement, normally 1000. Use normal volume backups for storage recovery; no migration-specific backup/restore procedure is required.
+
+After interruption, restore the outgoing snapshot before starting the committed binary if a candidate may have modified live state. A durably accepted candidate wins if only cleanup was interrupted. Failed rollback retains its journal so a later restart can restore state without counting the outcome again. Outcomes count once. Corrupt/missing initialized metadata, changed binaries and identity mismatches fail closed instead of reseeding.
 
 State isolation cannot undo coordination-server changes or guarantee compatibility across arbitrary Tailscale versions, expired credentials or external outages. See the [validation plan](testing.md) for the authenticated release gate and current limits.
 
@@ -114,7 +121,7 @@ Create the host directory and give UID/GID 1000 write access. A separate named v
 | `UPDATE_LOG_MAX_SIZE_BYTES` | `5242880` | Per-file cap, 1024–1073741824 bytes. |
 | `UPDATE_LOG_MAX_FILES` | `5` | Total file count, 1–100. |
 
-Booleans accept exactly `true`/`false`. Malformed settings fail startup. The native Tailscale updater is disabled in both modes so only this supervisor owns replacement.
+Unset or empty optional settings use their defaults. New boolean flags accept `true`/`false`; existing `USE_CUSTOM_CADDYFILE` and `ALLOW_ALL_ORIGIN` retain their previous behavior (only `true` enables them). Malformed new settings fail startup. The native Tailscale updater is disabled in both modes so only this supervisor owns replacement.
 
 ## Implementation boundaries
 

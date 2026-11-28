@@ -114,7 +114,7 @@ func (d *copyOnceFailureDriver) Stop(ctx context.Context) error {
 	}
 	if !d.injected {
 		d.injected = true
-		return os.Symlink("tailscaled.state", filepath.Join(d.slot.StateDir(d.root), "unsafe-link"))
+		return os.Symlink("tailscaled.state", filepath.Join(d.root, "unsafe-link"))
 	}
 	return nil
 }
@@ -274,7 +274,7 @@ func TestPreparationFailureBackoffAndIdentityGuard(t *testing.T) {
 }
 func TestInsufficientSpaceDoesNotStopProduction(t *testing.T) {
 	store, e, d := fixture(t)
-	path := filepath.Join(e.Snapshot().State.Active.StateDir(store.Root), "large-sparse-state")
+	path := filepath.Join(store.Root, "large-sparse-state")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
