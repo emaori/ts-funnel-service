@@ -195,11 +195,13 @@ func (e *Engine) RestoreBeforeStart() error {
 		if err := e.store.RestoreState(a.From); err != nil {
 			return fmt.Errorf("restore interrupted state: %w", err)
 		}
-	}
-	if a.Result != "" {
-		if err := e.edit(func(s *State) { s.LastAttempt.StateMayHaveChanged = false }); err != nil {
+		if err := e.markStateRestored(); err != nil {
 			return err
 		}
+		a = e.Snapshot().State.LastAttempt
+		e.recovery = a
+	}
+	if a.Result != "" {
 		if err := e.store.ClearAttempt(); err != nil {
 			return err
 		}
@@ -209,6 +211,23 @@ func (e *Engine) RestoreBeforeStart() error {
 		e.phase = "idle"
 		e.mu.Unlock()
 	}
+	return nil
+}
+
+// Once the outgoing snapshot is restored, later writes belong to the
+// committed daemon (including renewed credentials) and must not be rewound.
+func (e *Engine) markStateRestored() error {
+	a := *e.Snapshot().State.LastAttempt
+	a.StateMayHaveChanged = false
+	if a.Result != "" {
+		return e.edit(func(s *State) { s.LastAttempt.StateMayHaveChanged = false })
+	}
+	if err := e.store.SaveAttempt(a); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.state.LastAttempt = &a
+	e.mu.Unlock()
 	return nil
 }
 
@@ -579,6 +598,11 @@ func (e *Engine) install(ctx context.Context, release Release) error {
 				e.Error("rolling_back", "state_copy", err)
 				return e.finish("rollback_failed", nil, true)
 			}
+			if err := e.markStateRestored(); err != nil {
+				e.Error("rolling_back", "persistence", err)
+				return e.finish("rollback_failed", nil, true)
+			}
+			a.StateMayHaveChanged = false
 		}
 		if err := e.driver.Start(recoveryCtx, a.From); err != nil {
 			e.Error("rolling_back", "rollback", err)

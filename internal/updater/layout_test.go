@@ -121,7 +121,10 @@ func TestInterruptedCandidateRestoresRootBeforeStarting(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(store.Root, "candidate-only")); !os.IsNotExist(err) {
 				t.Fatal("candidate file survived rollback")
 			}
-			// A kill during restoration leaves the journal, so restoration is repeatable.
+			// Simulate a kill before the restoration-complete marker is published.
+			if err := store.SaveAttempt(a); err != nil {
+				t.Fatal(err)
+			}
 			writeState(t, store.Root, "tailscaled.state", "partial restoration")
 			loaded, err := store.Load()
 			if err != nil {
@@ -146,7 +149,9 @@ func TestInterruptedCandidateRestoresRootBeforeStarting(t *testing.T) {
 }
 func TestFailedRollbackRetainsRecoverableSnapshot(t *testing.T) {
 	store, e, d := fixture(t)
-	d.failAll = true
+	d.failVersion = d.release.Version
+	outgoing := e.Snapshot().State.Active
+	e.driver = &damagedSnapshotDriver{fakeDriver: d, outgoing: outgoing}
 	if err := e.Check(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +162,8 @@ func TestFailedRollbackRetainsRecoverableSnapshot(t *testing.T) {
 	if _, err := os.Stat(store.Path("transaction-record")); err != nil {
 		t.Fatal("failed rollback discarded recovery journal", err)
 	}
-	d.failAll = false
+	d.failVersion = ""
+	writeState(t, outgoing.StateDir(store.Root), "tailscaled.state", "original identity")
 	recovered := NewEngine(store, s, d, e.log, e.opts)
 	if err := recovered.RecoverBeforeStart(); err != nil {
 		t.Fatal(err)
@@ -247,4 +253,50 @@ func TestCorruptSnapshotNeverReplacesLiveCredentials(t *testing.T) {
 		t.Fatal("incomplete state snapshot accepted")
 	}
 	assertState(t, store.Root, "tailscaled.state", "current live credentials")
+}
+
+type damagedSnapshotDriver struct {
+	*fakeDriver
+	outgoing Slot
+}
+
+func (d *damagedSnapshotDriver) Validate(ctx context.Context, slot Slot, base Baseline) error {
+	if slot.Version == d.release.Version {
+		if err := os.Remove(filepath.Join(d.outgoing.StateDir(d.root), "tailscaled.state")); err != nil {
+			return err
+		}
+	}
+	return d.fakeDriver.Validate(ctx, slot, base)
+}
+
+type renewedCredentialDriver struct{ *fakeDriver }
+
+func (d *renewedCredentialDriver) Start(ctx context.Context, slot Slot) error {
+	if err := d.fakeDriver.Start(ctx, slot); err != nil {
+		return err
+	}
+	if slot.Version != d.release.Version {
+		return os.WriteFile(filepath.Join(d.root, "tailscaled.state"), []byte("renewed credentials"), 0600)
+	}
+	return nil
+}
+func TestFailedPublicRecoveryDoesNotUndoRenewedCredentials(t *testing.T) {
+	store, e, d := fixture(t)
+	d.failAll = true
+	e.driver = &renewedCredentialDriver{fakeDriver: d}
+	if err := e.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state := e.Snapshot().State
+	if state.LastResult != "rollback_failed" || state.LastAttempt.StateMayHaveChanged {
+		t.Fatal("restored committed state still marked dirty")
+	}
+	next := NewEngine(store, state, d, e.log, e.opts)
+	if err := next.RecoverBeforeStart(); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.RestoreBeforeStart(); err != nil {
+		t.Fatal(err)
+	}
+	assertState(t, store.Root, "tailscaled.state", "renewed credentials")
 }

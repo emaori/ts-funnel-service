@@ -74,7 +74,7 @@ A fresh node needs `TAILSCALE_AUTHKEY`. Connected nodes do not reuse it. If a re
 
 Mounts retain the existing writable UID/GID requirement, normally 1000. Use normal volume backups for storage recovery; no migration-specific backup/restore procedure is required.
 
-After interruption, restore the outgoing snapshot before starting the committed binary if a candidate may have modified live state. A durably accepted candidate wins if only cleanup was interrupted. Failed rollback retains its journal so a later restart can restore state without counting the outcome again. Outcomes count once. Corrupt/missing initialized metadata, changed binaries and identity mismatches fail closed instead of reseeding.
+After interruption, restore the outgoing snapshot before starting the committed binary if a candidate may have modified live state. A durably accepted candidate wins if only cleanup was interrupted. If rollback cannot finish restoring state, its journal is retained for the next restart. Once restoration is durable, that marker is cleared before starting the outgoing daemon so later credential renewals are preserved. Outcomes count once. Corrupt/missing initialized metadata, changed binaries and identity mismatches fail closed instead of reseeding.
 
 State isolation cannot undo coordination-server changes or guarantee compatibility across arbitrary Tailscale versions, expired credentials or external outages. See the [validation plan](testing.md) for the authenticated release gate and current limits.
 

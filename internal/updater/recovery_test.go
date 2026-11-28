@@ -132,13 +132,14 @@ func (d *commitFailureDriver) Validate(ctx context.Context, s Slot, b Baseline) 
 	}
 	return d.fakeDriver.Validate(ctx, s, b)
 }
-func (d *commitFailureDriver) Start(ctx context.Context, s Slot) error {
-	if s.Version != d.release.Version {
+func (d *commitFailureDriver) Stop(ctx context.Context) error {
+	if d.injected {
+		// The injected metadata-storage outage ends as the candidate is stopped.
 		if err := os.Chmod(d.store.Path(""), 0700); err != nil {
 			return err
 		}
 	}
-	return d.fakeDriver.Start(ctx, s)
+	return d.fakeDriver.Stop(ctx)
 }
 func TestCommitFailureRestoresAndRetainsError(t *testing.T) {
 	if os.Geteuid() == 0 {
