@@ -29,6 +29,7 @@ func TestInvalidSettings(t *testing.T) {
 		"METRICS_LISTEN_ADDRESS":                  {":abc", ":0", ":65536"},
 		"TAILSCALE_UPDATE_PROBE_DNS_ADDRESS":      {":53", "1.1.1.1:foo"},
 		"WATCHDOG_INTERVAL_SECONDS":               {"0"}, "UPDATE_LOG_DIR": {"relative"}, "UPDATE_LOG_MAX_FILES": {"0", "101"},
+		"UPDATE_LOG_MAX_SIZE_BYTES":   {"-1", "0", "1023", "1073741825", "2147483648", "4294967296", "9223372036854775807", "9223372036854775808", "abc"},
 		"SERVICE_NAME":                {"web\nrespond hacked", "web {", "web bad"},
 		"TAILSCALE_UPDATE_PROBE_PATH": {"//evil.example", "/?secret=1"},
 	} {
@@ -39,6 +40,19 @@ func TestInvalidSettings(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+func TestLogSizeLimits(t *testing.T) {
+	for value, want := range map[string]int64{"1024": 1024, "5242880": 5242880, "1073741824": 1 << 30} {
+		t.Run(value, func(t *testing.T) {
+			c, err := LoadEnv(env(map[string]string{"UPDATE_LOG_MAX_SIZE_BYTES": value}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.LogMaxBytes != want {
+				t.Fatalf("log size = %d, want %d", c.LogMaxBytes, want)
+			}
+		})
 	}
 }
 func TestCustomCaddyDoesNotNeedTarget(t *testing.T) {
