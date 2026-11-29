@@ -57,4 +57,7 @@ func TestOversizedLineIsBounded(t *testing.T) {
 	if len(b) > 1024 {
 		t.Fatal("oversized line bypassed file cap")
 	}
+	if !bytes.Equal(b, out.Bytes()) || !bytes.HasSuffix(b, []byte(" [truncated]\n")) {
+		t.Fatal("truncated event was not mirrored to both sinks")
+	}
 }

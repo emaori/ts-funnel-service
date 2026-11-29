@@ -48,7 +48,7 @@ func (l *Logger) Printf(format string, args ...any) {
 	defer l.mu.Unlock()
 	line := time.Now().UTC().Format(time.RFC3339Nano) + " " + l.sanitize(fmt.Sprintf(format, args...)) + "\n"
 	if int64(len(line)) > l.maxBytes {
-		line = line[:int(l.maxBytes)-14] + " [truncated]\n"
+		line = line[:l.maxBytes-14] + " [truncated]\n"
 	}
 	_, _ = io.WriteString(l.out, line)
 	if err := l.write(line); err != nil {
