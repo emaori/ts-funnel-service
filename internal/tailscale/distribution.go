@@ -249,8 +249,14 @@ func Extract(archive, dst, top, arch string) error {
 		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
 			return errors.New("archive contains a link or special file")
 		}
-		name := path.Base(h.Name)
-		if h.Name != top+"/"+name || (name != "tailscale" && name != "tailscaled") {
+		// Match archive entries to literal output names instead of reusing their paths.
+		var name string
+		switch h.Name {
+		case top + "/tailscale":
+			name = "tailscale"
+		case top + "/tailscaled":
+			name = "tailscaled"
+		default:
 			continue
 		}
 		if found[name] || h.Size <= 0 || h.Size > 128<<20 {

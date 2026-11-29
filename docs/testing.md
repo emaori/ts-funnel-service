@@ -23,6 +23,12 @@ The real official-package download test is opt-in:
 TS_FUNNEL_ONLINE_TEST=1 go test -run TestOfficialDistribution -v ./internal/tailscale
 ```
 
+Signed archive fixtures check that extraction writes only the expected top-level
+`tailscale` and `tailscaled` binaries and their provenance record. They cover
+traversal, absolute and backslash paths; incorrect release directories; nested
+or duplicate binaries; symbolic and hard links; wrong architecture; and ignored
+extra files. Tampered packages and untrusted signing roots fail before extraction.
+
 Fault tests cover three successive A/B updates; identity/state retention; verification, preflight and baseline failures; stop timeout; state-copy/commit failures; rollback and failed rollback; quarantine/retry; interrupted phases and committed-before-cleanup recovery; exactly-once counters; corrupt metadata; binary tampering; legacy migration; exclusive volume use; legacy empty settings and hostname changes; retained-profile reauthentication; released-image state round-trips; repeatable interrupted restoration; log preservation during rollback; and preservation of credentials renewed after restoration. Injected drivers are not proof of upstream compatibility.
 
 The native suite runs real Tailscale/Caddy as UID 1000. It checks isolated unauthenticated preflight, LocalAPI version/startup, explicit native updater disable and generated/custom read-only Caddyfile validation, compatibility with an application listener on the default metrics port, and released-daemon → supervisor → released-daemon → supervisor round-trips with an offline retained profile. This checks actual state-path/preference compatibility without enrolling a node. CI runs native tests on amd64/arm64 using QEMU for arm64 on its disposable runner.
