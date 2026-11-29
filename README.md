@@ -31,7 +31,7 @@ Update details appear in `docker logs` and `/var/lib/tailscale/updater/logs/upda
 docker pull ghcr.io/emaori/ts-funnel-service:latest
 
 # Or pull a specific version
-docker pull ghcr.io/emaori/ts-funnel-service:2.4.0
+docker pull ghcr.io/emaori/ts-funnel-service:3.0.0
 ```
 
 ## Basic usage
@@ -270,8 +270,8 @@ The image pins its build dependencies. Runtime Tailscale can advance independent
 
 | Name                | Description                                                        | Default   |
 | ------------------- | ------------------------------------------------------------------ | --------- |
-| `ALPINE_VERSION`    | Alpine base image version                                          | `3.24.2`  |
-| `TAILSCALE_VERSION` | Tag of the official `tailscale/tailscale` image to copy binaries from | `v1.104.1` |
+| `ALPINE_VERSION`    | Alpine base image version                                          | `3.24.4`  |
+| `TAILSCALE_VERSION` | Tag of the official `tailscale/tailscale` image to copy binaries from | `v1.104.7` |
 | `CADDY_VERSION`     | Tag of the official `caddy` image to copy the binary from          | `2.11.4`  |
 | `UID` / `GID`       | UID/GID of the unprivileged `tsfunnel` user                        | `1000`    |
 | `GO_VERSION` | Builder-only Go toolchain | `1.27.4` |
