@@ -35,17 +35,36 @@ func archiveFixture(t *testing.T, kind string) []byte {
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
-	for _, name := range []string{"tailscale", "tailscaled"} {
+	names := []string{"tailscale", "tailscaled"}
+	if kind == "extra-files" {
+		names = append(names, "README.txt", "nested/tailscale")
+	}
+	for _, name := range names {
 		body := elfFixture(62)
 		if kind == "architecture" {
 			body = elfFixture(183)
 		}
 		header := &tar.Header{Name: "tailscale_1.104.1_amd64/" + name, Size: int64(len(body)), Mode: 0755, Typeflag: tar.TypeReg}
-		if kind == "traversal" {
+		switch kind {
+		case "traversal":
 			header.Name = "../../escape"
-		}
-		if kind == "link" {
-			header.Typeflag = tar.TypeSymlink
+		case "nested-traversal":
+			header.Name = "tailscale_1.104.1_amd64/../" + name
+		case "absolute":
+			header.Name = "/" + header.Name
+		case "backslash":
+			header.Name = "tailscale_1.104.1_amd64/..\\" + name
+		case "wrong-directory":
+			header.Name = "tailscale_1.104.1_amd64-other/" + name
+		case "nested-binary":
+			header.Name = "tailscale_1.104.1_amd64/nested/" + name
+		case "duplicate":
+			header.Name = "tailscale_1.104.1_amd64/tailscale"
+		case "link", "hard-link":
+			header.Typeflag = tar.TypeLink
+			if kind == "link" {
+				header.Typeflag = tar.TypeSymlink
+			}
 			header.Linkname = "/tmp/escape"
 			header.Size = 0
 			body = nil
@@ -103,7 +122,10 @@ func signedFixture(t *testing.T, archive []byte) (map[string][]byte, []ed25519.P
 	}, roots
 }
 func TestSignedArtifactsAndExtractionBoundary(t *testing.T) {
-	for _, kind := range []string{"valid", "tampered", "untrusted-root", "traversal", "link", "architecture"} {
+	for _, kind := range []string{
+		"valid", "extra-files", "tampered", "untrusted-root", "traversal", "nested-traversal",
+		"absolute", "backslash", "wrong-directory", "nested-binary", "duplicate", "link", "hard-link", "architecture",
+	} {
 		t.Run(kind, func(t *testing.T) {
 			archive := archiveFixture(t, kind)
 			responses, roots := signedFixture(t, archive)
@@ -125,12 +147,25 @@ func TestSignedArtifactsAndExtractionBoundary(t *testing.T) {
 			d := &Distribution{base: server.URL, arch: "amd64", client: server.Client(), roots: roots}
 			dir := t.TempDir()
 			err := d.Prepare(context.Background(), updater.Release{Version: "v1.104.1", Artifact: "stable/tailscale_1.104.1_amd64.tgz"}, dir)
-			if kind == "valid" {
+			if kind == "valid" || kind == "extra-files" {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := os.Stat(filepath.Join(dir, "tailscaled")); err != nil {
+				files, err := os.ReadDir(dir)
+				if err != nil {
 					t.Fatal(err)
+				}
+				if len(files) != 3 {
+					t.Fatalf("unexpected extracted files: %v", files)
+				}
+				for _, name := range []string{"tailscale", "tailscaled"} {
+					body, err := os.ReadFile(filepath.Join(dir, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(body, elfFixture(62)) {
+						t.Fatalf("unexpected contents for %s", name)
+					}
 				}
 			} else if err == nil {
 				t.Fatal("unsafe candidate accepted")
