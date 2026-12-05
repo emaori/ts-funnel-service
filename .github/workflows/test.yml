@@ -25,6 +25,7 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: python3 tools/generate_dashboard.py --check
+      - run: python3 -B -m unittest discover -s tests -p test_prometheus_discovery.py -v
 
   native:
     runs-on: ubuntu-latest

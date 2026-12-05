@@ -117,8 +117,10 @@ health_mapping = {0: ("Healthy", "green"), 1: ("Updating", "blue"),
 table = panel("All service containers — select a service for details", "table", overview_targets,
               0, 4, 24, 11, options(no_value="Unknown"))
 table["description"] = "One row per target. Scrape-unreachable targets remain visible. Health is local daemon readiness; Funnel result and probe age are shown separately. Full error messages are in docker logs and updates.log."
+# Each query has a unique target key. Join all metric columns on that key;
+# outerTabular can produce separate partial rows when joining many frames.
 table["transformations"] = [
-    {"id": "joinByField", "options": {"byField": "target", "mode": "outerTabular"}},
+    {"id": "joinByField", "options": {"byField": "target", "mode": "outer"}},
     {"id": "organize", "options": {
         "excludeByName": {"target": True, "job": True, "host": True},
         "indexByName": {"service_name": 0, "instance": 1, "environment": 2,

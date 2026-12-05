@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Tailscale Funnel monitoring targets every two hours
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=2h
+AccuracySec=1s
+Unit=ts-funnel-discovery.service
+
+[Install]
+WantedBy=timers.target

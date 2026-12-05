@@ -1,0 +1,15 @@
+[Unit]
+Description=Discover Tailscale Funnel containers for Prometheus
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ts-funnel-discover-prometheus-targets
+TimeoutStartSec=45s
+UMask=0022
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus/targets

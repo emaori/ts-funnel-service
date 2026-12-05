@@ -8,6 +8,7 @@ Use the Go version from `go.mod` and Docker Buildx. Ordinary tests need no auth 
 go test -race ./...
 go vet ./...
 python3 tools/generate_dashboard.py --check
+python3 -B -m unittest discover -s tests -p test_prometheus_discovery.py -v
 docker buildx build --load -f tests/Dockerfile.native -t ts-funnel-native-test .
 docker run --rm ts-funnel-native-test
 docker buildx build --load -f tests/Dockerfile.observability -t ts-funnel-fixtures .
@@ -33,7 +34,14 @@ Fault tests cover three successive A/B updates; identity/state retention; verifi
 
 The native suite runs real Tailscale/Caddy as UID 1000. It checks isolated unauthenticated preflight, LocalAPI version/startup, explicit native updater disable and generated/custom read-only Caddyfile validation, compatibility with an application listener on the default metrics port, and released-daemon → supervisor → released-daemon → supervisor round-trips with an offline retained profile. This checks actual state-path/preference compatibility without enrolling a node. CI runs native tests on amd64/arm64 using QEMU for arm64 on its disposable runner.
 
-The monitoring suite creates isolated uniquely named containers and no host-published ports. It imports the real dashboard into clean Grafana, runs every query against Prometheus, preserves unreachable targets/replicas, and adds a new target without JSON edits. The browser check verifies rendered columns and service links retaining filters/time range. No test services enter the application image.
+The monitoring suite creates isolated uniquely named containers and no host-published ports. It imports the real dashboard into clean Grafana, runs every query against Prometheus, preserves unreachable targets/replicas, and adds a new target without JSON edits. The browser check verifies exactly one rendered row per container, merged metric columns, and service links retaining filters/time range. No test services enter the application image.
+
+The host discovery tests require Bash, jq and flock. Synthetic Docker inventory
+checks new containers, changing IPs with stable labels, image identity and
+opt-in/opt-out labels, preferred networks, custom ports, stopped/removed
+containers, unchanged-file preservation and retaining the last good output on
+Docker or validation errors. The shipped timer discovers every two hours;
+this is independent of the 30-second metrics scrape interval.
 
 ## Evidence and limits
 
